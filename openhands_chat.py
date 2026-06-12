@@ -24,38 +24,39 @@ from urllib.parse import quote, urlparse
 
 import httpx
 import websockets
+from openhands.sdk.conversation.request import SendMessageRequest
 
 
 # ── Event type helpers ────────────────────────────────────────────────────────
 
 def _is_message_event(event: dict) -> bool:
     """Check if event is a MessageEvent."""
-    return event.get("type") == "message"
+    return event.get("kind") == "MessageEvent"
 
 
 def _is_action_event(event: dict) -> bool:
     """Check if event is an ActionEvent."""
-    return event.get("type") == "action"
+    return event.get("kind") == "ActionEvent"
 
 
 def _is_observation_event(event: dict) -> bool:
     """Check if event is an ObservationEvent."""
-    return event.get("type") == "observation"
+    return event.get("kind") == "ObservationEvent"
 
 
 def _is_state_update_event(event: dict) -> bool:
     """Check if event is a ConversationStateUpdateEvent."""
-    return event.get("type") == "state_update"
+    return event.get("kind") == "ConversationStateUpdateEvent"
 
 
 def _is_error_event(event: dict) -> bool:
     """Check if event is a ConversationErrorEvent."""
-    return event.get("type") == "error"
+    return event.get("kind") == "ConversationErrorEvent"
 
 
 def _is_server_error_event(event: dict) -> bool:
     """Check if event is a ServerErrorEvent."""
-    return event.get("type") == "server_error"
+    return event.get("kind") == "ServerErrorEvent"
 
 
 # ── Color helpers ─────────────────────────────────────────────────────────────
@@ -192,7 +193,7 @@ class EventFormatter:
     @staticmethod
     def format_event(event: dict) -> str:
         """Format an event for display."""
-        event_type = event.get("type", "unknown")
+        event_type = event.get("kind", "unknown")
         source = event.get("source", "")
         timestamp = event.get("timestamp", "")
 
@@ -544,18 +545,25 @@ class RESTClient:
         Returns the conversation info dict or None on failure.
         """
         with httpx.Client(timeout=60.0) as client:
-            payload: dict[str, Any] = {}
+            payload: dict[str, Any] = {
+                "agent": {
+                    "llm": {
+                        "usage_id": "default",
+                        "model": llm_model or "gpt-4o",
+                        "api_key": self.api_key or "",
+                    },
+                    "tools": [],
+                },
+            }
             if initial_prompt:
                 payload["initial_message"] = {
                     "role": "user",
                     "content": [{"type": "text", "text": initial_prompt}],
                 }
-            if llm_model:
-                payload["llm_model"] = llm_model
 
             try:
                 resp = client.post(
-                    f"{self.base_url}/api/v1/app-conversations",
+                    f"{self.base_url}/api/conversations",
                     json=payload,
                     headers=self._get_headers(),
                     timeout=60.0,
@@ -583,27 +591,19 @@ class RESTClient:
         Returns True on success, False on failure.
         """
         with httpx.Client(timeout=30.0) as client:
-            payload = {
-                "role": "user",
-                "content": [{"type": "text", "text": message}],
-                "run": run,
-            }
+            payload = SendMessageRequest(
+                role="user",
+                content=[{"type": "text", "text": message}],
+                run=run,
+            ).model_dump()
 
             try:
                 resp = client.post(
-                    f"{self.base_url}/api/v1/app-conversations/{conversation_id}/send-message",
+                    f"{self.base_url}/api/conversations/{conversation_id}/events",
                     json=payload,
                     headers=self._get_headers(),
                     timeout=30.0,
                 )
-                if resp.status_code == 404:
-                    # Try legacy endpoint
-                    resp = client.post(
-                        f"{self.base_url}/api/conversations/{conversation_id}/events",
-                        json=payload,
-                        headers=self._get_headers(),
-                        timeout=30.0,
-                    )
                 resp.raise_for_status()
                 return True
             except httpx.HTTPStatusError as e:
@@ -621,7 +621,7 @@ class RESTClient:
         with httpx.Client(timeout=10.0) as client:
             try:
                 resp = client.get(
-                    f"{self.base_url}/api/v1/app-conversations/{conversation_id}",
+                    f"{self.base_url}/api/conversations/{conversation_id}",
                     headers=self._get_headers(),
                     timeout=10.0,
                 )
